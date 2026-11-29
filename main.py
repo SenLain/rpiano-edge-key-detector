@@ -3,6 +3,7 @@ import json
 import os
 import time
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from math import gcd
 
@@ -40,6 +41,8 @@ note_counts = np.zeros(12, dtype=int)
 first_pc = None
 last_pc = None
 last_result = None
+recent_notes = deque(maxlen=20)
+prev_active_notes = set()
 
 # ------------ IOT HUB ------------
 
@@ -77,6 +80,14 @@ def load_twin_config(twin):
     volume_gate = float(desired.get("volumeGate", DEFAULT_VOLUME_GATE))
     set_piano_keys(desired.get("pianoKeys", DEFAULT_PIANO_KEYS))
 
+async def report_twin_properties():
+    if not client:
+        return
+    await client.patch_twin_reported_properties({
+        "isListening": is_listening,
+        "isRecording": is_recording,
+    })
+
 async def twin_patch_handler(patch):
     global conf_threshold, volume_gate
 
@@ -96,18 +107,27 @@ async def method_request_handler(request):
     if method_name == "set_listening":
         state = method_payload.get("state")
         is_listening = (state == "on")
+
         if not is_listening and is_recording:
             await stop_recording()
+        await report_twin_properties()
+
         payload = {"result": f"Listening state set to {is_listening}"}
+
     elif method_name == "set_recording":
         state = method_payload.get("state")
+
         if state == "on" and not is_recording:
             if not is_listening:
                 is_listening = True
             start_recording()
+
         elif state == "off" and is_recording:
             await stop_recording()
+
+        await report_twin_properties()
         payload = {"result": f"Recording state set to {state}"}
+
     else:
         status = 400
         payload = {"error": f"Unknown method: {method_name}"}
@@ -214,9 +234,21 @@ def format_active_notes(probs):
     for idx in active_indices:
         midi_num = int(idx + 21)
         valid_midis.append(midi_num)
-        detected.append({"note": midi_to_name(midi_num), "conf": round(float(probs[idx]), 2)})
+        detected.append({
+            "note": midi_to_name(midi_num),
+            "midi": midi_num,
+            "conf": round(float(probs[idx]), 2)
+        })
 
     return detected, valid_midis
+
+def update_recent_notes(detected):
+    global prev_active_notes
+    current_notes = {item["note"] for item in detected}
+    for item in detected:
+        if item["note"] not in prev_active_notes:
+            recent_notes.append(item["note"])
+    prev_active_notes = current_notes
 
 
 # --- SESSION RECORDING & CLOUD PAYLOAD ---
@@ -227,6 +259,7 @@ def start_recording():
     note_counts = np.zeros(12, dtype=int)
     first_pc = None
     last_pc = None
+    recent_notes.clear()
 
 def accumulate_session_notes(midi_numbers):
     global first_pc, last_pc
@@ -326,12 +359,15 @@ async def handle_ui_command():
         action = cmd.get("action")
         if action == "start":
             start_recording()
+            await report_twin_properties()
         elif action == "stop":
             await stop_recording()
+            await report_twin_properties()
         elif action == "set_listening":
             is_listening = bool(cmd.get("value", False))
             if not is_listening and is_recording:
                 await stop_recording()
+            await report_twin_properties()
         elif action == "set_piano_keys":
             set_piano_keys(cmd.get("value"))
     except Exception:
@@ -345,6 +381,7 @@ def publish_live_state(mic_info, rms, latency_ms, detected):
             "rms": round(rms, 4),
             "latency_ms": round(latency_ms, 2),
             "detected": detected,
+            "recent_notes": list(recent_notes),
             "recording": is_recording,
             "recorded_notes_count": int(np.sum(note_counts)),
             "is_listening": is_listening,
@@ -369,6 +406,8 @@ async def main():
         if client:
             twin = await client.get_twin()
             load_twin_config(twin)
+            await report_twin_properties()
+
             client.on_twin_desired_properties_patch_received = twin_patch_handler
             client.on_message_received = c2d_message_handler
             client.on_method_request_received = method_request_handler
@@ -396,8 +435,11 @@ async def main():
                     latency_ms = (time.perf_counter() - t0) * 1000.0
 
                     detected, midis = format_active_notes(probs)
+                    update_recent_notes(detected)
                     if is_recording and midis:
                         accumulate_session_notes(midis)
+                else:
+                    update_recent_notes([])
 
                 publish_live_state(pipeline["mic_info"], rms, latency_ms, detected)
     finally:
