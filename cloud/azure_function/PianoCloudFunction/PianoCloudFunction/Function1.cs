@@ -1,5 +1,6 @@
 using Azure.Messaging.EventHubs;
 using Azure.Storage.Blobs;
+using Microsoft.Azure.Devices;
 using Microsoft.Azure.Functions.Worker;
 using Microsoft.Extensions.Logging;
 using System;
@@ -21,12 +22,11 @@ public class Function1
     }
 
     [Function(nameof(Function1))]
-    public async Task Run([EventHubTrigger("iothub-ehub-rpianohub-55846779-cc133556c7", Connection = "IotHubConnection")] EventData[] events)
+    public async Task Run([EventHubTrigger("iothub-ehub-rpianohub-55846779-cc133556c7", Connection = "IotHubConnectionString")] EventData[] events)
     {
         foreach (EventData @event in events)
         {
-            _logger.LogInformation("Event Body: {body}", @event.Body);
-            _logger.LogInformation("Event Content-Type: {contentType}", @event.ContentType);
+            _logger.LogInformation($"Event Body: {@event.Body}");
 
             string eventBody = Encoding.UTF8.GetString(@event.Body.ToArray());
 
@@ -43,6 +43,9 @@ public class Function1
 
             string predictedKey = await PredictMusicalKeyAsync(root);
             await AppendSessionToBlobAsync(timestamp, sessionId, deviceId, totalNotes, predictedKey);
+            await SendKeyBackToDeviceAsync(deviceId, sessionId, predictedKey);
+
+            _logger.LogInformation($"Session {sessionId} - Key: '{predictedKey}' saved and sent to {deviceId}");
 
         }
     }
@@ -124,5 +127,25 @@ public class Function1
 
         csvContent += line;
         await blobClient.UploadAsync(BinaryData.FromString(csvContent), overwrite: true);
+    }
+
+    private static async Task SendKeyBackToDeviceAsync(string deviceId, string sessionId, string predictedKey)
+    {
+        string serviceConn = Environment.GetEnvironmentVariable("IoTHubServiceConnectionString")!;
+        using var serviceClient = ServiceClient.CreateFromConnectionString(serviceConn);
+
+        string json = JsonSerializer.Serialize(new
+        {
+            session_id = sessionId,
+            predicted_key = predictedKey
+        });
+
+        using var message = new Microsoft.Azure.Devices.Message(Encoding.UTF8.GetBytes(json))
+        {
+            ContentType = "application/json",
+            ContentEncoding = "utf-8"
+        };
+
+        await serviceClient.SendAsync(deviceId, message);
     }
 }

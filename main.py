@@ -231,15 +231,15 @@ def build_session_payload():
     payload["last_pc"] = last_pc
     return payload
 
-def preview_cloud_key_mock(payload):
-    """Temporary local preview until Azure Function + AutoML endpoint is deployed."""
-    scores = [
-        ("8A - A Minor", round(min(0.95, 0.35 + (payload["pct_A"] + payload["pct_C"] + payload["pct_E"]) * 0.7), 2)),
-        ("8B - C Major", round(min(0.95, 0.32 + (payload["pct_C"] + payload["pct_E"] + payload["pct_G"]) * 0.7), 2)),
-        ("9B - G Major", round(min(0.95, 0.20 + (payload["pct_G"] + payload["pct_B"] + payload["pct_D"]) * 0.6), 2)),
-    ]
-    scores.sort(key=lambda item: item[1], reverse=True)
-    return [{"key": k, "confidence": c} for k, c in scores]
+async def c2d_message_handler(message):
+    global last_result
+    try:
+        data = json.loads(message.data.decode("utf-8"))
+        if last_result and data.get("session_id") == last_result.get("session_id"):
+            last_result["predicted_key"] = data.get("predicted_key", "Unknown")
+            last_result["cloud_status"] = "completed"
+    except Exception:
+        pass
 
 async def stop_recording():
     global is_recording, last_result
@@ -252,17 +252,20 @@ async def stop_recording():
 
     notes_played = format_notes_summary()
     payload = build_session_payload()
-
-    await asyncio.to_thread(save_to_questdb, payload, notes_played)
-    await send_session_to_iothub(payload)
+    is_synced = client is not None
 
     last_result = {
         "session_id": payload["session_id"],
         "total_notes": payload["total_notes"],
         "notes_played": notes_played,
-        "synced": client is not None,
-        "mock_cloud_predictions": preview_cloud_key_mock(payload),
+        "synced": is_synced,
+        "cloud_status": "waiting" if is_synced else "not_synced",
+        "predicted_key": "Waiting for cloud response..." if is_synced else "No cloud connection",
     }
+
+    await asyncio.to_thread(save_to_questdb, payload, notes_played)
+    await send_session_to_iothub(payload)
+
 
 
 # --- IPC FILE BRIDGE ---
@@ -337,6 +340,7 @@ async def main():
             twin = await client.get_twin()
             load_twin_config(twin)
             client.on_twin_desired_properties_patch_received = twin_patch_handler
+            client.on_message_received = c2d_message_handler
 
         pipeline = init_audio_pipeline()
         ring_buffer = np.zeros(pipeline["samples_native"], dtype=np.float32)
