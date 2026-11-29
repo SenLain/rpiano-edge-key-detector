@@ -10,7 +10,7 @@ import numpy as np
 import requests
 import sounddevice as sd
 from ai_edge_litert.interpreter import Interpreter
-from azure.iot.device import Message
+from azure.iot.device import Message, MethodResponse
 from azure.iot.device.aio import IoTHubDeviceClient
 from scipy.signal import butter, resample_poly, sosfilt
 from questdb import Sender, TimestampNanos
@@ -86,6 +86,34 @@ async def twin_patch_handler(patch):
         volume_gate = float(patch["volumeGate"])
     if "pianoKeys" in patch:
         set_piano_keys(patch["pianoKeys"])
+
+async def method_request_handler(request):
+    global is_listening
+    status = 200
+    method_name = request.name
+    method_payload = request.payload
+    
+    if method_name == "set_listening":
+        state = method_payload.get("state")
+        is_listening = (state == "on")
+        if not is_listening and is_recording:
+            await stop_recording()
+        payload = {"result": f"Listening state set to {is_listening}"}
+    elif method_name == "set_recording":
+        state = method_payload.get("state")
+        if state == "on" and not is_recording:
+            if not is_listening:
+                is_listening = True
+            start_recording()
+        elif state == "off" and is_recording:
+            await stop_recording()
+        payload = {"result": f"Recording state set to {state}"}
+    else:
+        status = 400
+        payload = {"error": f"Unknown method: {method_name}"}
+
+    method_response = MethodResponse.create_from_method_request(request, status, payload)
+    await client.send_method_response(method_response)
 
 async def send_session_to_iothub(data):
     if not client:
@@ -302,6 +330,8 @@ async def handle_ui_command():
             await stop_recording()
         elif action == "set_listening":
             is_listening = bool(cmd.get("value", False))
+            if not is_listening and is_recording:
+                await stop_recording()
         elif action == "set_piano_keys":
             set_piano_keys(cmd.get("value"))
     except Exception:
@@ -341,6 +371,7 @@ async def main():
             load_twin_config(twin)
             client.on_twin_desired_properties_patch_received = twin_patch_handler
             client.on_message_received = c2d_message_handler
+            client.on_method_request_received = method_request_handler
 
         pipeline = init_audio_pipeline()
         ring_buffer = np.zeros(pipeline["samples_native"], dtype=np.float32)

@@ -44,8 +44,10 @@ def render_controls(state):
         if st.button("Stop & Detect Musical Key", use_container_width=True):
             send_command({"action": "stop"})
 
-    if "listening_toggle" not in st.session_state:
-        st.session_state.listening_toggle = state["is_listening"] if state else True
+    backend_listening = state["is_listening"]
+    if st.session_state.get("last_backend_listening") != backend_listening:
+        st.session_state.last_backend_listening = backend_listening
+        st.session_state.listening_toggle = backend_listening
     if "piano_size_select" not in st.session_state:
         initial_keys = state["config"]["pianoKeys"] if state else 88
         st.session_state.piano_size_select = initial_keys if initial_keys in config.STANDARD_PIANO_SIZES else 88
@@ -57,7 +59,6 @@ def render_controls(state):
         st.selectbox(
             "Visual Piano Layout (Keys)",
             options=config.STANDARD_PIANO_SIZES,
-            # index=config.STANDARD_PIANO_SIZES.index(st.session_state.piano_size_select) if st.session_state.piano_size_select in config.STANDARD_PIANO_SIZES else 0,
             key="piano_size_select",
             on_change=on_piano_size_change,
         )
@@ -124,6 +125,8 @@ def live_dashboard():
         st.warning("Waiting for `main.py` to start...")
         return
 
+    render_controls(state)
+    st.divider()
     render_primary_status(state)
     render_detected_notes(state.get("detected", []))
     render_key_result(state.get("last_result"))
@@ -131,10 +134,8 @@ def live_dashboard():
 
 
 def main():
-    st.set_page_config(page_title="Edge AI Piano Monitor", layout="centered")
+    st.set_page_config(page_title="RPIano", layout="centered")
     st.title("Edge AI Piano Note & Key Detector")
-    render_controls(read_live_state())
-    st.divider()
     live_dashboard()
 
 
