@@ -99,33 +99,23 @@ async def twin_patch_handler(patch):
         set_piano_keys(patch["pianoKeys"])
 
 async def method_request_handler(request):
-    global is_listening
     status = 200
     method_name = request.name
     method_payload = request.payload
     
     if method_name == "set_listening":
         state = method_payload.get("state")
-        is_listening = (state == "on")
-
-        if not is_listening and is_recording:
-            await stop_recording()
-        await report_twin_properties()
-
+        await set_listening(state == "on")
         payload = {"result": f"Listening state set to {is_listening}"}
 
     elif method_name == "set_recording":
         state = method_payload.get("state")
-
-        if state == "on" and not is_recording:
+        if state == "on":
             if not is_listening:
-                is_listening = True
-            start_recording()
-
+                await set_listening(True)
+            await start_recording()
         elif state == "off" and is_recording:
             await stop_recording()
-
-        await report_twin_properties()
         payload = {"result": f"Recording state set to {state}"}
 
     else:
@@ -247,19 +237,11 @@ def update_recent_notes(detected):
     current_notes = {item["note"] for item in detected}
     for item in detected:
         if item["note"] not in prev_active_notes:
-            recent_notes.append(item["note"])
+            recent_notes.appendleft(f"{item['note']} ({item['conf']:.2f})")
     prev_active_notes = current_notes
 
 
 # --- SESSION RECORDING & CLOUD PAYLOAD ---
-
-def start_recording():
-    global is_recording, note_counts, first_pc, last_pc
-    is_recording = True
-    note_counts = np.zeros(12, dtype=int)
-    first_pc = None
-    last_pc = None
-    recent_notes.clear()
 
 def accumulate_session_notes(midi_numbers):
     global first_pc, last_pc
@@ -302,12 +284,32 @@ async def c2d_message_handler(message):
     except Exception:
         pass
 
+async def set_listening(enabled):
+    global is_listening
+    is_listening = bool(enabled)
+    if not is_listening and is_recording:
+        await stop_recording()
+    await report_twin_properties()
+
+async def start_recording():
+    global is_recording, note_counts, first_pc, last_pc
+    if not is_listening or is_recording:
+        return
+    is_recording = True
+    note_counts = np.zeros(12, dtype=int)
+    first_pc = None
+    last_pc = None
+    recent_notes.clear()
+    await report_twin_properties()
+
 async def stop_recording():
     global is_recording, last_result
     if not is_recording:
         return
 
     is_recording = False
+    await report_twin_properties()
+
     if int(np.sum(note_counts)) == 0:
         return
 
@@ -348,7 +350,7 @@ def write_json_atomic(path, data):
         tmp_path.unlink(missing_ok=True)
 
 async def handle_ui_command():
-    global is_listening
+    global is_listening, conf_threshold, volume_gate
     if not config.COMMAND_FILE.exists():
         return
     try:
@@ -358,18 +360,17 @@ async def handle_ui_command():
 
         action = cmd.get("action")
         if action == "start":
-            start_recording()
-            await report_twin_properties()
+            await start_recording()
         elif action == "stop":
             await stop_recording()
-            await report_twin_properties()
         elif action == "set_listening":
-            is_listening = bool(cmd.get("value", False))
-            if not is_listening and is_recording:
-                await stop_recording()
-            await report_twin_properties()
+            await set_listening(cmd.get("value", False))
         elif action == "set_piano_keys":
             set_piano_keys(cmd.get("value"))
+        elif action == "set_conf_threshold":
+            conf_threshold = float(cmd.get("value", DEFAULT_CONF_THRESHOLD))
+        elif action == "set_volume_gate":
+            volume_gate = float(cmd.get("value", DEFAULT_VOLUME_GATE))
     except Exception:
         pass
 
