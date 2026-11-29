@@ -90,14 +90,17 @@ def render_key_result(result):
     if not result:
         return
     st.divider()
-    st.subheader("Last Recorded Session")
-    sync_status = "Synced to IoT Hub" if result["synced"] else "Saved Locally Only (Offline)"
-    st.caption(f"Session ID: `{result['session_id']}` | {sync_status} | Saved in QuestDB")
-    st.write(f"**Notes Recorded ({result['total_notes']}):** `{result['notes_played']}`")
+    st.subheader("Detected Musical Key (Azure AutoML)")
+    st.caption(f"Session ID: `{result['session_id']}` | Notes Recorded: `{result['total_notes']}`")
+    st.write(f"**Notes Played:** `{result['notes_played']}`")
 
-    st.markdown("**Cloud Key Classification (Mock Preview):**")
-    for rank, pred in enumerate(result["mock_cloud_predictions"], start=1):
-        st.write(f"#{rank} **{pred['key']}** — `{int(pred['confidence'] * 100)}%`")
+    status = result.get("cloud_status")
+    if status == "waiting":
+        st.info(f"⏳ {result['predicted_key']}")
+    elif status == "completed":
+        st.success(f"🎹 **{result['predicted_key']}**")
+    else:
+        st.warning(result["predicted_key"])
 
 
 def render_advanced_stats(state):
