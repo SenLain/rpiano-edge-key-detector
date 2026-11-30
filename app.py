@@ -23,8 +23,9 @@ def build_piano_svg(num_keys, active_midis):
     total_w = len(white_midis) * white_w
 
     svg_parts = [
-        f'<svg viewBox="0 0 {total_w} {white_h}" width="100%" '
-        f'style="display:block; border-radius:6px; border:1px solid #334155; background:#0f172a;">'
+        f'<svg viewBox="0 0 {total_w} {white_h}" preserveAspectRatio="xMidYMid meet" '
+        f'style="display:block; width:100%; max-height:8.75rem; margin:0 auto; '
+        f'border-radius:0.375rem; border:0.0625rem solid #334155; background:#0f172a;">'
     ]
 
     white_x_map = {}
@@ -69,7 +70,6 @@ def send_command(payload):
     finally:
         tmp_path.unlink(missing_ok=True)
 
-
 def read_live_state():
     if not config.STATE_FILE.exists():
         return None
@@ -79,39 +79,29 @@ def read_live_state():
     except Exception:
         return None
 
-
 def on_listening_change():
     send_command({"action": "set_listening", "value": st.session_state.listening_toggle})
-
 
 def on_piano_size_change():
     send_command({"action": "set_piano_keys", "value": st.session_state.piano_size_select})
 
+def on_conf_threshold_change():
+    send_command({"action": "set_conf_threshold", "value": st.session_state.conf_slider})
 
-def render_controls(state):
-    is_listening = state["is_listening"]
-    is_recording = state["recording"]
+def on_volume_gate_change():
+    send_command({"action": "set_volume_gate", "value": st.session_state.volume_slider})
 
-    col1, col2 = st.columns(2)
-    with col1:
-        if st.button("Start Recording Song", use_container_width=True, type="primary", disabled=not is_listening or is_recording):
-            send_command({"action": "start"})
-    with col2:
-        if st.button("Stop & Detect Musical Key", use_container_width=True, disabled=not is_listening or not is_recording):
-            send_command({"action": "stop"})
+def render_sidebar(state):
+    with st.sidebar:
+        st.header("Piano & AI Settings")
 
-    backend_listening = state["is_listening"]
-    if st.session_state.get("last_backend_listening") != backend_listening:
-        st.session_state.last_backend_listening = backend_listening
-        st.session_state.listening_toggle = backend_listening
-    if "piano_size_select" not in st.session_state:
-        initial_keys = state["config"]["pianoKeys"] if state else 88
-        st.session_state.piano_size_select = initial_keys if initial_keys in config.STANDARD_PIANO_SIZES else 88
+        backend_keys = state["config"]["pianoKeys"]
+        if st.session_state.get("last_backend_keys") != backend_keys:
+            st.session_state.last_backend_keys = backend_keys
+            st.session_state.piano_size_select = (
+                backend_keys if backend_keys in config.STANDARD_PIANO_SIZES else 88
+            )
 
-    c_listen, c_size = st.columns(2)
-    with c_listen:
-        st.toggle("Mic AI Listening", key="listening_toggle", on_change=on_listening_change)
-    with c_size:
         st.selectbox(
             "Visual Piano Layout (Keys)",
             options=config.STANDARD_PIANO_SIZES,
@@ -119,19 +109,84 @@ def render_controls(state):
             on_change=on_piano_size_change,
         )
 
+        backend_conf = float(state["config"]["confThreshold"])
+        if st.session_state.get("last_backend_conf") != backend_conf:
+            st.session_state.last_backend_conf = backend_conf
+            st.session_state.conf_slider = backend_conf
 
-def render_primary_status(state):
-    if not state["is_listening"]:
+        st.slider(
+            "Note Confidence Threshold",
+            min_value=0.10,
+            max_value=0.95,
+            step=0.05,
+            key="conf_slider",
+            on_change=on_conf_threshold_change,
+        )
+
+        backend_gate = float(state["config"]["volumeGate"])
+        if st.session_state.get("last_backend_gate") != backend_gate:
+            st.session_state.last_backend_gate = backend_gate
+            st.session_state.volume_slider = backend_gate
+
+        st.slider(
+            "Mic Volume Gate (RMS)",
+            min_value=0.0010,
+            max_value=0.0300,
+            step=0.0005,
+            format="%.4f",
+            key="volume_slider",
+            on_change=on_volume_gate_change,
+        )
+
+        st.divider()
+        with st.expander("Advanced Stats", expanded=True):
+            rms = state["rms"]
+            st.progress(min(1.0, rms / 0.05), text=f"Mic RMS: {rms:.4f} (Gate: {backend_gate:.4f})")
+
+            s1, s2 = st.columns(2)
+            s1.metric("Inference", f"{state['latency_ms']:.2f} ms")
+            s2.metric("IoT Hub", "Connected" if state["iot_connected"] else "Offline")
+
+            st.caption(f"Audio Input: `{state['mic_info']}`")
+
+
+def render_top_bar(state):
+    is_listening = state["is_listening"]
+    is_recording = state["recording"]
+
+    if st.session_state.get("last_backend_listening") != is_listening:
+        st.session_state.last_backend_listening = is_listening
+        st.session_state.listening_toggle = is_listening
+
+    if not is_listening:
         status_label = "PAUSED"
-    elif state["recording"]:
+    elif is_recording:
         status_label = "RECORDING"
     else:
         status_label = "LIVE"
 
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Status", status_label)
-    c2.metric("Recorded Notes", state["recorded_notes_count"])
-    c3.metric("Visual Piano", f"{state['config']['pianoKeys']} keys")
+    c_toggle, c_start, c_stop, c_stat, c_notes = st.columns([1.1, 1.3, 1.3, 0.9, 0.9])
+    with c_toggle:
+        st.toggle("Mic AI Listening", key="listening_toggle", on_change=on_listening_change)
+    with c_start:
+        if st.button(
+            "Start Recording",
+            use_container_width=True,
+            type="primary",
+            disabled=(not is_listening) or is_recording,
+        ):
+            send_command({"action": "start"})
+    with c_stop:
+        if st.button(
+            "Stop & Detect Key",
+            use_container_width=True,
+            disabled=(not is_listening) or (not is_recording),
+        ):
+            send_command({"action": "stop"})
+    with c_stat:
+        st.metric("Status", status_label)
+    with c_notes:
+        st.metric("Notes", state["recorded_notes_count"])
 
 
 def render_live_piano(state):
@@ -159,10 +214,9 @@ def render_live_piano(state):
             st.caption("Active now: None")
 
         if recent_notes:
-            st.markdown(f"Recent chain: `{' → '.join(recent_notes)}`")
+            st.markdown(f"History: `{' → '.join(recent_notes)}`")
         else:
-            st.caption("Recent chain: Play some notes to populate history.")
-
+            st.caption("History: Play some notes to populate the chain.")
 
 def render_key_result(result):
     if not result:
@@ -179,21 +233,6 @@ def render_key_result(result):
     else:
         st.warning(result["predicted_key"])
 
-
-def render_advanced_stats(state):
-    with st.expander("Advanced Stats"):
-        rms = state["rms"]
-        gate = state["config"]["volumeGate"]
-        st.progress(min(1.0, rms / 0.05), text=f"Mic RMS: {rms:.4f} (Gate: {gate})")
-
-        s1, s2 = st.columns(2)
-        s1.metric("TFLite Inference", f"{state['latency_ms']:.2f} ms")
-        s2.metric("Azure IoT Hub", "Connected" if state["iot_connected"] else "Offline Mode")
-
-        st.caption(f"Audio Input: `{state['mic_info']}`")
-        st.json(state["config"])
-
-
 @st.fragment(run_every=0.3)
 def live_dashboard():
     state = read_live_state()
@@ -201,19 +240,17 @@ def live_dashboard():
         st.warning("Waiting for `main.py` to start...")
         return
 
-    render_controls(state)
+    render_sidebar(state)
+    render_top_bar(state)
     st.divider()
-    render_primary_status(state)
-    render_advanced_stats(state)
     render_live_piano(state)
     render_key_result(state.get("last_result"))
-    
+
 
 def main():
-    st.set_page_config(page_title="RPIano", layout="centered")
+    st.set_page_config(page_title="RPIano", layout="wide")
     st.title("Edge AI Piano Note & Key Detector")
     live_dashboard()
-
 
 if __name__ == "__main__":
     main()
