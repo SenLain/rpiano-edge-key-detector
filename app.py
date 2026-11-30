@@ -143,7 +143,7 @@ def render_sidebar(state):
             st.progress(min(1.0, rms / 0.05), text=f"Mic RMS: {rms:.4f} (Gate: {backend_gate:.4f})")
 
             s1, s2 = st.columns(2)
-            s1.metric("Inference", f"{state['latency_ms']:.2f} ms")
+            s1.metric("AI Latency", f"{state['latency_ms']:.2f} ms")
             s2.metric("IoT Hub", "Connected" if state["iot_connected"] else "Offline")
 
             st.caption(f"Audio Input: `{state['mic_info']}`")
@@ -164,7 +164,7 @@ def render_top_bar(state):
     else:
         status_label = "LIVE"
 
-    c_toggle, c_start, c_stop, c_stat, c_notes = st.columns([1.1, 1.3, 1.3, 0.9, 0.9])
+    c_toggle, c_start, c_stop, c_stat, c_notes = st.columns([1, 1.3, 1.3, 0.7, 0.3], vertical_alignment="center")
     with c_toggle:
         st.toggle("Mic AI Listening", key="listening_toggle", on_change=on_listening_change)
     with c_start:
@@ -220,17 +220,20 @@ def render_live_piano(state):
 def render_key_result(result):
     if not result:
         return
-    st.subheader("Detected Musical Key (Azure AutoML)")
-    st.caption(f"Session ID: `{result['session_id']}` | Notes Recorded: `{result['total_notes']}`")
-    st.write(f"**Notes Played:** `{result['notes_played']}`")
 
     status = result.get("cloud_status")
-    if status == "waiting":
-        st.info(f"⏳ {result['predicted_key']}")
-    elif status == "completed":
-        st.success(f"🎹 **{result['predicted_key']}**")
-    else:
-        st.warning(result["predicted_key"])
+    with st.container(border=True):
+        st.subheader("Detected Musical Key")
+        
+        if status == "completed":
+            st.success(f"🎹 **{result['predicted_key']}**")
+        elif status == "waiting":
+            st.info(f"⏳ {result['predicted_key']}")
+        else:
+            st.warning(f"⚠️ {result['predicted_key']}")
+
+        st.caption(f"Session `{result['session_id']}` • Notes Played: `{result['notes_played']}` - Total: {result['total_notes']}")
+
 
 @st.fragment(run_every=0.3)
 def live_dashboard():
