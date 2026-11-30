@@ -41,7 +41,7 @@ note_counts = np.zeros(12, dtype=int)
 first_pc = None
 last_pc = None
 last_result = None
-recent_notes = deque(maxlen=20)
+recent_notes = deque(maxlen=25)
 prev_active_notes = set()
 
 # ------------ IOT HUB ------------
