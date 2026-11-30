@@ -130,16 +130,15 @@ def render_sidebar(state):
 
         st.slider(
             "Mic Volume Gate (RMS)",
-            min_value=0.0010,
-            max_value=0.0300,
+            min_value=0.0030,
+            max_value=0.0250,
             step=0.0005,
             format="%.4f",
             key="volume_slider",
             on_change=on_volume_gate_change,
         )
 
-        st.divider()
-        with st.expander("Advanced Stats", expanded=True):
+        with st.expander("Advanced Stats"):
             rms = state["rms"]
             st.progress(min(1.0, rms / 0.05), text=f"Mic RMS: {rms:.4f} (Gate: {backend_gate:.4f})")
 
